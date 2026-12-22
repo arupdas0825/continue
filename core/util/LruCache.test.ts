@@ -29,6 +29,46 @@ describe("PrecalculatedLruCache", () => {
     expect(cache.get("1")).toBe(2);
   });
 
+  it("shares concurrent calculations without evicting an unrelated key", async () => {
+    await cache.initKey("1");
+    await Promise.all([cache.initKey("2"), cache.initKey("2")]);
+
+    expect(calculateValue).toHaveBeenCalledTimes(2);
+    expect(cache.get("1")).toBe(2);
+    expect(cache.get("2")).toBe(4);
+  });
+
+  it("propagates a shared failure to both callers and allows retry", async () => {
+    const error = new Error("Calculation failed");
+    calculateValue.mockRejectedValueOnce(error);
+
+    const results = await Promise.allSettled([
+      cache.initKey("1"),
+      cache.initKey("1"),
+    ]);
+    expect(results).toEqual([
+      { status: "rejected", reason: error },
+      { status: "rejected", reason: error },
+    ]);
+
+    await cache.initKey("1");
+    expect(calculateValue).toHaveBeenCalledTimes(2);
+    expect(cache.get("1")).toBe(2);
+  });
+
+  it("retries when the first calculation returned null", async () => {
+    const calculate = jest
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue(0);
+    const nullableCache = new PrecalculatedLruCache<number>(calculate, N);
+
+    await nullableCache.initKey("1");
+    expect(nullableCache.get("1")).toBeUndefined();
+    await nullableCache.initKey("1");
+    expect(nullableCache.get("1")).toBe(0);
+  });
+
   it("should evict least recently used items when capacity is exceeded", async () => {
     await cache.initKey("1");
     await cache.initKey("2");
